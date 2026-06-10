@@ -86,16 +86,32 @@ def _is_sensitive_path(resolved: str) -> bool:
     return False
 
 
-def _tool_path_roots() -> list[str]:
+def _tool_path_roots(workspace: Optional[str] = None) -> list[str]:
     """Return the list of directory roots that read_file / write_file
     may touch. Default: project data/ + system temp dirs. Extra roots
     are loaded from the ``tool_path_extra_roots`` setting.
+    If *workspace* is provided (the active project directory for the
+    current session), it is automatically included as an allowed root.
     """
     roots: list[str] = []
 
     # Project data directory — the agent's primary workspace.
     from src.constants import DATA_DIR
     roots.append(DATA_DIR)
+
+    # Active workspace — the project directory the user is working in.
+    if workspace:
+        roots.append(workspace)
+
+    # ODYSSEUS_WORKSPACE env var — auto-include the active project directory.
+    env_workspace = os.environ.get("ODYSSEUS_WORKSPACE", "").strip()
+    if env_workspace:
+        roots.append(env_workspace)
+
+    # Developer Mode: grant access to the project source code if enabled.
+    if os.environ.get("ODYSSEUS_DEVELOPER_MODE", "").lower() in ("1", "true", "yes"):
+        from src.constants import BASE_DIR
+        roots.append(BASE_DIR)
 
     # /tmp (and its macOS realpath /private/tmp).
     roots.append("/tmp")
@@ -135,7 +151,7 @@ def _tool_path_roots() -> list[str]:
     return out
 
 
-def _resolve_tool_path(raw_path: str) -> str:
+def _resolve_tool_path(raw_path: str, workspace: Optional[str] = None) -> str:
     """Resolve and confine a model-supplied path.
 
     Order of checks:
@@ -158,7 +174,7 @@ def _resolve_tool_path(raw_path: str) -> str:
             f"(e.g. .ssh, .gnupg) or matches a sensitive filename"
         )
 
-    for root in _tool_path_roots():
+    for root in _tool_path_roots(workspace=workspace):
         if resolved == root:
             return resolved
         try:
@@ -168,7 +184,11 @@ def _resolve_tool_path(raw_path: str) -> str:
         if common == root:
             return resolved
     raise ValueError(
-        f"path '{raw_path}' is outside the allowed roots"
+        f"path '{raw_path}' is outside the allowed roots. "
+        f"Allowed roots: {', '.join(_tool_path_roots())}. "
+        "To grant access, either: (1) set ODYSSEUS_DEVELOPER_MODE=1 in .env to allow project source access, "
+        "or (2) use bash with cat/heredoc/tee to write files outside allowed roots, "
+        "or (3) ask the admin to add paths via tool_path_extra_roots in Settings."
     )
 
 
@@ -465,7 +485,6 @@ async def execute_tool_block(
         do_list_cookbook_servers,
         do_edit_image, do_trigger_research, do_manage_research, do_resolve_contact,
         do_manage_contact,
-        do_vault_search, do_vault_get, do_vault_unlock,
         do_app_api,
     )
 
@@ -664,7 +683,7 @@ async def execute_tool_block(
     elif tool in ("chat_with_model", "create_session", "list_sessions",
                   "send_to_session", "pipeline",
                   "manage_session", "manage_memory", "list_models",
-                  "ui_control", "ask_teacher"):
+                  "ui_control", "ask_teacher", "delegate_task", "load_skill"):
         from src.ai_interaction import dispatch_ai_tool
         desc, result = await dispatch_ai_tool(tool, content, session_id, owner=owner)
     elif tool == "manage_tasks":
@@ -758,15 +777,6 @@ async def execute_tool_block(
     elif tool == "manage_contact":
         desc = "manage_contact"
         result = await do_manage_contact(content, owner=owner)
-    elif tool == "vault_search":
-        desc = "vault_search"
-        result = await do_vault_search(content, owner=owner)
-    elif tool == "vault_get":
-        desc = "vault_get"
-        result = await do_vault_get(content, owner=owner)
-    elif tool == "vault_unlock":
-        desc = "vault_unlock"
-        result = await do_vault_unlock(content, owner=owner)
     elif tool.startswith("mcp__"):
         # MCP tool dispatch
         mcp = get_mcp_manager()
